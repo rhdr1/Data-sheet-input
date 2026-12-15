@@ -1,4 +1,4 @@
-import { useEffect, useState, startTransition } from "react";
+import { useEffect, useState, useCallback, startTransition } from "react";
 import { User } from "firebase/auth";
 import { initAuth, googleSignIn, logout, ensureValidToken } from "./firebase";
 import {
@@ -69,24 +69,50 @@ export default function App() {
   const [isModifying, setIsModifying] = useState(false);
   const [spreadsheetError, setSpreadsheetError] = useState<string | null>(null);
 
-  // App settings state
+  // App settings state — persisted per Google account UID
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [targetSheetName, setTargetSheetName] = useState(APP_CONFIG.defaultTargetSheet);
   const [isTargetLocked, setIsTargetLocked] = useState(false);
-  const [appTheme, setAppTheme] = useState("dark"); // 'dark' | 'navy' | 'coffee' | 'midnight'
+  const [appTheme, setAppTheme] = useState("dark"); // 'dark' | 'navy' | 'coffee' | 'midnight' | 'paper'
 
   // Apply theme to document
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', appTheme);
   }, [appTheme]);
 
-  // Init auth state listener
+  // Per-user preferences helpers
+  const prefsKey = (uid: string) => `user_prefs:${uid}`;
+  const loadUserPrefs = (uid: string) => {
+    try {
+      const raw = localStorage.getItem(prefsKey(uid));
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+  };
+  const saveUserPrefs = useCallback(
+    (uid: string | undefined, patch: Record<string, unknown>) => {
+      if (!uid) return;
+      try {
+        const current = loadUserPrefs(uid) || {};
+        const next = { ...current, ...patch };
+        localStorage.setItem(prefsKey(uid), JSON.stringify(next));
+      } catch {}
+    },
+    []
+  );
+
+  // Init auth state listener — also restore per-user prefs on sign-in
   useEffect(() => {
     const unsubscribe = initAuth(
       (currentUser, accessToken) => {
         setUser(currentUser);
         setToken(accessToken);
         setNeedsAuth(false);
+        const prefs = loadUserPrefs(currentUser.uid);
+        if (prefs) {
+          if (typeof prefs.theme === "string") setAppTheme(prefs.theme);
+          if (typeof prefs.targetSheetName === "string") setTargetSheetName(prefs.targetSheetName);
+          if (typeof prefs.isTargetLocked === "boolean") setIsTargetLocked(prefs.isTargetLocked);
+        }
       },
       () => {
         setNeedsAuth(true);
@@ -94,6 +120,17 @@ export default function App() {
     );
     return () => unsubscribe();
   }, []);
+
+  // Persist prefs whenever user changes them (only after login)
+  useEffect(() => {
+    if (user?.uid) saveUserPrefs(user.uid, { theme: appTheme });
+  }, [appTheme, user?.uid, saveUserPrefs]);
+  useEffect(() => {
+    if (user?.uid) saveUserPrefs(user.uid, { targetSheetName });
+  }, [targetSheetName, user?.uid, saveUserPrefs]);
+  useEffect(() => {
+    if (user?.uid) saveUserPrefs(user.uid, { isTargetLocked });
+  }, [isTargetLocked, user?.uid, saveUserPrefs]);
 
   // Handle manual sign in
   const handleLogin = async () => {
